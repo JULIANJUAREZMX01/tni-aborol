@@ -1,0 +1,47 @@
+name: Tiendas de Cancún
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: tiendas-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  verificar:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Comprobar ambas tiendas
+        run: |
+          test -s index.html
+          test -s aurora/index.html
+          test -s store.css
+          test -s aurora.webp
+          test -s cancun.webp
+          node --check store.js
+          grep -q 'data-shop="aurora"' aurora/index.html
+          grep -q 'data-shop="tni"' index.html
+          mkdir -p public/aurora
+          cp index.html store.js store.css *.webp *.woff2 favicon.svg .nojekyll public/
+          cp aurora/index.html public/aurora/
+      - uses: actions/upload-pages-artifact@v3
+        if: github.event_name != 'pull_request'
+        with:
+          path: public
+  publicar:
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    needs: verificar
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.publish.outputs.page_url }}
+    steps:
+      - id: publish
+        uses: actions/deploy-pages@v4

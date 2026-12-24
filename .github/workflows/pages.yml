@@ -1,4 +1,4 @@
-name: Tiendas de Cancún
+name: Publicar Aurora
 on:
   push:
     branches: [main]
@@ -8,26 +8,33 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: tiendas-${{ github.ref }}
+  group: aurora-${{ github.ref }}
   cancel-in-progress: false
 jobs:
   verificar:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Comprobar ambas tiendas
+      - name: Preparar vitrina Aurora y enlace a TNI
         run: |
-          test -s index.html
           test -s aurora/index.html
           test -s store.css
           test -s aurora.webp
-          test -s cancun.webp
-          node --check store.js
           grep -q 'data-shop="aurora"' aurora/index.html
-          grep -q 'data-shop="tni"' index.html
           mkdir -p public/aurora
-          cp index.html store.js store.css *.webp *.woff2 favicon.svg .nojekyll public/
+          cp store.js store.css *.webp *.woff2 favicon.svg .nojekyll public/
           cp aurora/index.html public/aurora/
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('public/store.js')
+          s = p.read_text()
+          old = 'En=t?e?"../":"./aurora/"'
+          new = 'En=t?e?"https://julianjuarezmx01.github.io/tni-bajontime/":"./aurora/"'
+          assert s.count(old) == 1, 'Revisar enlace cruzado'
+          p.write_text(s.replace(old, new, 1))
+          Path('public/index.html').write_text('<!doctype html><html lang="es-MX"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>AURORA | Repostería artesanal</title><meta http-equiv="refresh" content="0;url=./aurora/"></head><body><a href="./aurora/">Abrir tienda AURORA</a><br><a href="https://julianjuarezmx01.github.io/tni-bajontime/">Tortas No Identificadas</a></body></html>')
+          PY
+          node --check public/store.js
       - uses: actions/upload-pages-artifact@v3
         if: github.event_name != 'pull_request'
         with:

@@ -1,0 +1,138 @@
+name: Auditoría SEO y catálogo (solo lectura)
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+  schedule:
+    - cron: '17 14 * * 1'
+permissions:
+  contents: read
+concurrency:
+  group: seo-audit-${{ github.repository }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  auditar:
+    if: github.repository == 'JULIANJUAREZMX01/tni-bajontime' || github.repository == 'JULIANJUAREZMX01/tni-aborol'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - name: Validar HTML, catálogo y URLs públicas
+        shell: bash
+        run: |
+          node --check store.js
+          python3 - <<'PY'
+          import json, math, os, re
+          from html.parser import HTMLParser
+          from pathlib import Path
+          from urllib.parse import urlsplit
+          from urllib.request import Request, build_opener, HTTPRedirectHandler
+
+          class AuditError(Exception): pass
+          def need(ok, message):
+              if not ok: raise AuditError(message)
+          def warn(message): print("::warning::" + message)
+          class HTML(HTMLParser):
+              def __init__(self):
+                  super().__init__(); self.canonical=[]; self.description=[]; self.assets=[]; self.title=False; self.schema=False; self.shop=None; self.redirect=None
+              def handle_starttag(self, tag, attrs):
+                  a=dict(attrs)
+                  if tag=="title": self.title=True
+                  if tag=="body": self.shop=a.get("data-shop")
+                  if tag=="link" and a.get("rel")=="canonical": self.canonical.append(a.get("href"))
+                  if tag=="meta" and a.get("name")=="description": self.description.append(a.get("content","").strip())
+                  if tag=="meta" and a.get("http-equiv","").lower()=="refresh": self.redirect=a.get("content")
+                  if tag=="script" and a.get("type")=="application/ld+json": self.schema=True
+                  if tag=="script" and a.get("src"): self.assets.append(a["src"])
+                  if tag=="link" and a.get("rel") in ("stylesheet","icon"): self.assets.append(a.get("href",""))
+          def html_check(source, shop, canonical):
+              p=HTML(); p.feed(source)
+              need(p.title and any(p.description), "HTML sin título o descripción")
+              need(p.shop==shop, "HTML asociado a tienda incorrecta")
+              need(p.canonical==[canonical], "Canonical inesperado: requiere decisión de arquitectura")
+              if not p.schema: warn("Sin JSON-LD; definir identidad local verificable antes de publicar")
+              return p
+          def nonempty(v): return isinstance(v,str) and bool(v.strip())
+          def number(v): return type(v) in (int,float) and math.isfinite(v) and v>0
+          def integer(v): return type(v) is int and v>=0
+          def products(data):
+              need(isinstance(data,dict) and isinstance(data.get("products"),list) and bool(data["products"]), "Catálogo ausente/vacío")
+              seen={}
+              for p in data["products"]:
+                  need(isinstance(p,dict) and all(nonempty(p.get(k)) for k in ("id","name","category","portion")), "SKU sin identidad, categoría o porción")
+                  need(p["id"] not in seen, "ID de producto duplicado")
+                  need(number(p.get("price")) and number(p.get("weight")), "Precio o peso inválido")
+                  need(integer(p.get("limit")) and integer(p.get("photo")), "Límite o foto inválidos")
+                  need(isinstance(p.get("ingredients"),list) and all(nonempty(i) for i in p["ingredients"]), "Ingredientes inválidos")
+                  if p["photo"]: need(Path(f'p{p["photo"]}.webp').is_file(), "Imagen de SKU ausente del artefacto")
+                  seen[p["id"]]={k:p[k] for k in ("id","name","price","weight","portion")}
+              return seen
+          def selftest():
+              good={"id":"test","name":"Prueba","category":"Prueba","portion":"1","price":1,"weight":1,"limit":0,"photo":0,"ingredients":["Prueba"]}
+              need(len(products({"products":[good]}))==1,"Fixture válida rechazada")
+              for sample in ([good,good],[dict(good,price=-1)],[dict(good,weight=0)],[dict(good,limit=True)],[]):
+                  try: products({"products":sample})
+                  except AuditError: continue
+                  raise AuditError("Fixture inválida aceptada")
+              # Verifica validación de identidad HTML sin ejecutar código de tienda.
+              try: html_check("<title>bad</title>", "tni", "https://example.invalid/")
+              except AuditError: pass
+              else: raise AuditError("HTML inválido aceptado")
+              print("Pruebas de contrato: 7/7")
+          class NoRedirect(HTTPRedirectHandler):
+              def redirect_request(self,*args,**kwargs): raise AuditError("Redirección HTTP no autorizada")
+          def fetch(url, accept):
+              # Solo llamadas GET anónimas a origen/URLs fijos; no POST ni credenciales.
+              req=Request(url,headers={"Accept":accept,"Origin":"https://julianjuarezmx01.github.io","User-Agent":"TNI-Aurora-SEO-Audit/1"},method="GET")
+              with build_opener(NoRedirect()).open(req,timeout=15) as r:
+                  need(r.status==200,"URL pública no responde HTTP 200")
+                  b=r.read(2_000_001); need(len(b)<=2_000_000,"Respuesta excesiva")
+                  return b,r.headers
+          def main():
+              repo=os.environ.get("GITHUB_REPOSITORY","").split("/")[-1]
+              need(repo in ("tni-bajontime","tni-aborol"),"Repositorio inesperado")
+              site="https://tni-ghost-kitchens-cancun.mossysundae7.chatgpt.site"
+              base="https://julianjuarezmx01.github.io/"+repo
+              selftest()
+              for file,shop,canonical in (("index.html","tni",site+"/"),("aurora/index.html","aurora",site+"/aurora")):
+                  p=html_check(Path(file).read_text(),shop,canonical)
+                  for ref in p.assets:
+                      need(not urlsplit(ref).scheme and (Path(file).parent/ref).is_file(),"Recurso relativo faltante")
+              if repo=="tni-aborol":
+                  need(Path("store.js").read_text().count('En=t?e?"../":"./aurora/"')==1,"Contrato de enlace cruzado de Aurora cambió; revisar pages.yml")
+              warn("Canonical cruzado hacia Sites: no garantiza indexación de los espejos GitHub Pages")
+              for name in ("robots.txt","sitemap.xml"):
+                  if not Path(name).is_file(): warn("No existe "+name+" en el repositorio; resolver política SEO en PR separado")
+              contract_path=Path("docs/catalog-approved.json")
+              contract=None
+              if contract_path.is_file():
+                  contract=json.loads(contract_path.read_text())
+                  need(isinstance(contract,dict) and contract.get("status")=="approved" and nonempty(contract.get("revision")) and isinstance(contract.get("products"),list),"Contrato comercial no aprobado o inválido")
+                  for p in contract["products"]:
+                      need(isinstance(p,dict) and all(nonempty(p.get(k)) for k in ("id","name","portion")) and number(p.get("price")) and number(p.get("weight")), "Contrato comercial inválido")
+                  need(len({p["id"] for p in contract["products"]})==len(contract["products"]),"Contrato contiene ID duplicado")
+              else: warn("Sin catálogo neto/precio confirmado por Ian y Julián: revisión comercial PENDIENTE")
+              if os.environ.get("GITHUB_EVENT_NAME") not in ("schedule","workflow_dispatch"):
+                  print("PR: pruebas locales PASS; ninguna llamada HTTP."); return
+              # Solo rutas públicas reales y endpoint público que consulta el cliente.
+              root,headers=fetch(base+"/","text/html")
+              if repo=="tni-aborol":
+                  root_html=HTML(); root_html.feed(root.decode())
+                  need(root_html.redirect=="0;url=./aurora/","Redirección Aurora inválida")
+              else: html_check(root.decode(),"tni",site+"/")
+              body,_=fetch(base+"/aurora/","text/html")
+              html_check(body.decode(),"aurora",site+"/aurora")
+              shop="tni" if repo=="tni-bajontime" else "aurora"
+              raw,headers=fetch(site+"/api/tienda?shop="+shop,"application/json")
+              need(headers.get("Access-Control-Allow-Origin") in ("*","https://julianjuarezmx01.github.io"),"CORS incompatible")
+              rows=products(json.loads(raw))
+              if contract:
+                  expected={p["id"]:{k:p[k] for k in ("id","name","price","weight","portion")} for p in contract["products"]}
+                  need(rows==expected,"Catálogo difiere del contrato aprobado; no sincronizar ni publicar")
+              print(f"Lectura pública PASS: 2 páginas, {len(rows)} SKU válidos; {'contrato aprobado coincide' if contract else 'aprobación comercial PENDIENTE'}")
+          try: main()
+          except AuditError as e: print("::error::"+str(e)); raise SystemExit(1)
+          except Exception: print("::error::Fallo de lectura o formato; revisar disponibilidad sin publicar el payload"); raise SystemExit(1)
+          PY
